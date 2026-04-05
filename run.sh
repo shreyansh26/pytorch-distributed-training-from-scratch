@@ -44,3 +44,21 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 tp.py \
   --noise-std 0.01 \
   --log-every 1 \
   > /tmp/dist_training_eq/tp.log 2>&1
+
+CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 fsdp_tp.py \
+  --device cuda --backend nccl \
+  --seed 0 \
+  --num-samples 16384 \
+  --input-dim 64 \
+  --hidden-dim 256 \
+  --output-dim 32 \
+  --batch-size 256 \
+  --epochs 5 \
+  --lr 5e-2 \
+  --noise-std 0.01 \
+  --log-every 1 \
+  --fsdp-size 2 \
+  --tp-size 2 \
+  > /tmp/dist_training_eq/fsdp_tp.log 2>&1
+
+python3 compare_runs.py

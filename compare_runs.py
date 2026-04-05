@@ -1,15 +1,20 @@
 import pathlib
 import re
 from itertools import combinations
+
+
+RUN_NAMES = ("dp", "fsdp", "tp", "fsdp_tp")
+
+
 base = pathlib.Path("/tmp/dist_training_eq")
-logs = {name: (base / f"{name}.log").read_text() for name in ("dp", "fsdp", "tp")}
+logs = {name: (base / f"{name}.log").read_text() for name in RUN_NAMES}
 step_re = re.compile(r"step=\d+ loss=([0-9.]+)")
 epoch_re = re.compile(r"epoch=\d+ mean_loss=([0-9.]+)")
 step_losses = {k: [float(x) for x in step_re.findall(v)] for k, v in logs.items()}
 epoch_losses = {k: [float(x) for x in epoch_re.findall(v)] for k, v in logs.items()}
-for name in ("dp", "fsdp", "tp"):
+for name in RUN_NAMES:
     print(f"{name}: steps={len(step_losses[name])}, epochs={len(epoch_losses[name])}")
-for a, b in combinations(("dp", "fsdp", "tp"), 2):
+for a, b in combinations(RUN_NAMES, 2):
     step_diffs = [abs(x - y) for x, y in zip(step_losses[a], step_losses[b])]
     epoch_diffs = [abs(x - y) for x, y in zip(epoch_losses[a], epoch_losses[b])]
     print(
