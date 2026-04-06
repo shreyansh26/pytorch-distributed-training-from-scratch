@@ -14,16 +14,16 @@ before applying the SGD update, exactly as in the markdown algorithm.
 Run examples
 ------------
 Single process:
-    python dp.py
+    python -m simple_mlp.dp
 
 4-way data parallel training on one machine:
-    torchrun --standalone --nproc-per-node=4 dp.py
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.dp
 
 Force CPU backend:
-    torchrun --standalone --nproc-per-node=4 dp.py --device cpu --backend gloo
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.dp --device cpu --backend gloo
 
 Use GPUs if available:
-    torchrun --standalone --nproc-per-node=4 dp.py --device cuda
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.dp --device cuda
 """
 
 import argparse
@@ -34,7 +34,7 @@ from dataclasses import dataclass
 import torch
 import torch.distributed as dist
 
-from utils import (
+from simple_mlp.utils import (
     DistributedConfig,
     all_reduce_mean,
     build_dataloader,

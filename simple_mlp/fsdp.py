@@ -22,16 +22,16 @@ Compared to `dp.py`, each rank stores only:
 Run examples
 ------------
 Single process:
-    python fsdp.py
+    python -m simple_mlp.fsdp
 
 4-way FSDP on one machine:
-    torchrun --standalone --nproc-per-node=4 fsdp.py
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp
 
 Force CPU backend:
-    torchrun --standalone --nproc-per-node=4 fsdp.py --device cpu --backend gloo
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp --device cpu --backend gloo
 
 Use GPUs if available:
-    torchrun --standalone --nproc-per-node=4 fsdp.py --device cuda
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp --device cuda
 
 Notes
 -----
@@ -47,7 +47,7 @@ from dataclasses import dataclass
 
 import torch
 
-from utils import (
+from simple_mlp.utils import (
     DistributedConfig,
     all_gather_concat,
     all_reduce_mean,

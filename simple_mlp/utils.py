@@ -3,7 +3,7 @@ import os
 import random
 from argparse import Namespace
 from statistics import median
-from typing import Iterator
+from typing import Callable, Iterator
 from dataclasses import dataclass
 
 import torch
@@ -30,6 +30,29 @@ class MixedDistributedConfig(DistributedConfig):
     tp_rank: int
     fsdp_group: dist.ProcessGroup | None
     tp_group: dist.ProcessGroup | None
+
+
+# Async collective handle used by optimized CUDA/NCCL paths.
+@dataclass
+class AsyncCollectiveTensor:
+    device: torch.device
+    finalize: Callable[[], torch.Tensor]
+    work: dist.Work | None = None
+    ready_event: torch.cuda.Event | None = None
+    refs: tuple[object, ...] = ()
+    _result: torch.Tensor | None = None
+
+    def wait(self) -> torch.Tensor:
+        if self._result is not None:
+            return self._result
+
+        if self.ready_event is not None:
+            torch.cuda.current_stream(device=self.device).wait_event(self.ready_event)
+        result = self.finalize()
+        if self.work is not None:
+            self.work.wait()
+        self._result = result
+        return result
 
 
 # Shared RNG setup used by all techniques.
@@ -468,6 +491,216 @@ def build_batch_and_feature_sharded_dataloader(
         pin_memory=cfg.device.type == "cuda",
     )
     return loader, sampler
+
+
+# CUDA/NCCL capability check used by optimized overlap paths.
+def cuda_overlap_supported(cfg: DistributedConfig, group: dist.ProcessGroup | None = None) -> bool:
+    if not cfg.distributed or cfg.device.type != "cuda" or not dist.is_initialized():
+        return False
+    backend = dist.get_backend(group) if group is not None else dist.get_backend()
+    return backend == "nccl"
+
+
+# Dedicated NCCL comm stream used by optimized overlap paths.
+def maybe_create_cuda_comm_stream(cfg: DistributedConfig, enabled: bool) -> torch.cuda.Stream | None:
+    if not enabled or not cuda_overlap_supported(cfg):
+        return None
+    return torch.cuda.Stream(device=cfg.device)
+
+
+def _completed_async_tensor(tensor: torch.Tensor) -> AsyncCollectiveTensor:
+    return AsyncCollectiveTensor(device=tensor.device, finalize=lambda: tensor)
+
+
+# Async all-reduce used by optimized DP.
+def launch_all_reduce_mean_async(
+    tensor: torch.Tensor,
+    cfg: DistributedConfig,
+    comm_stream: torch.cuda.Stream | None,
+) -> AsyncCollectiveTensor:
+    if not cfg.distributed:
+        return _completed_async_tensor(tensor)
+    if comm_stream is None:
+        return _completed_async_tensor(all_reduce_mean(tensor, cfg))
+
+    reduced = tensor.clone()
+    current_stream = torch.cuda.current_stream(device=tensor.device)
+    with torch.cuda.stream(comm_stream):
+        comm_stream.wait_stream(current_stream)
+        dist.all_reduce(reduced, op=dist.ReduceOp.SUM)
+        reduced /= cfg.world_size
+        ready_event = torch.cuda.Event()
+        ready_event.record(comm_stream)
+    return AsyncCollectiveTensor(
+        device=tensor.device,
+        finalize=lambda: reduced,
+        ready_event=ready_event,
+    )
+
+
+# Async all-gather used by optimized FSDP and TP.
+def launch_all_gather_concat_async(
+    local_shard: torch.Tensor,
+    dim: int,
+    cfg: DistributedConfig,
+    comm_stream: torch.cuda.Stream | None,
+) -> AsyncCollectiveTensor:
+    if not cfg.distributed:
+        return _completed_async_tensor(local_shard)
+    return launch_all_gather_concat_group_async(
+        local_shard=local_shard,
+        dim=dim,
+        group=None,
+        world_size=cfg.world_size,
+        comm_stream=comm_stream,
+    )
+
+
+# Async mean reduce-scatter used by optimized FSDP.
+def launch_reduce_scatter_mean_async(
+    full_tensor: torch.Tensor,
+    dim: int,
+    cfg: DistributedConfig,
+    comm_stream: torch.cuda.Stream | None,
+) -> AsyncCollectiveTensor:
+    if not cfg.distributed:
+        return _completed_async_tensor(full_tensor)
+    return launch_reduce_scatter_mean_group_async(
+        full_tensor=full_tensor,
+        dim=dim,
+        group=None,
+        world_size=cfg.world_size,
+        rank=cfg.rank,
+        comm_stream=comm_stream,
+    )
+
+
+# Async sum reduce-scatter used by optimized TP.
+def launch_reduce_scatter_sum_async(
+    full_tensor: torch.Tensor,
+    dim: int,
+    cfg: DistributedConfig,
+    comm_stream: torch.cuda.Stream | None,
+) -> AsyncCollectiveTensor:
+    if not cfg.distributed:
+        return _completed_async_tensor(full_tensor)
+    return launch_reduce_scatter_sum_group_async(
+        full_tensor=full_tensor,
+        dim=dim,
+        group=None,
+        world_size=cfg.world_size,
+        rank=cfg.rank,
+        comm_stream=comm_stream,
+    )
+
+
+# Async group all-gather used by optimized mixed FSDP+TP.
+def launch_all_gather_concat_group_async(
+    local_shard: torch.Tensor,
+    dim: int,
+    group: dist.ProcessGroup | None,
+    world_size: int,
+    comm_stream: torch.cuda.Stream | None,
+) -> AsyncCollectiveTensor:
+    if world_size == 1:
+        return _completed_async_tensor(local_shard)
+    if comm_stream is None:
+        return _completed_async_tensor(
+            all_gather_concat_group(local_shard, dim=dim, group=group, world_size=world_size)
+        )
+
+    gathered = [torch.empty_like(local_shard) for _ in range(world_size)]
+    current_stream = torch.cuda.current_stream(device=local_shard.device)
+    with torch.cuda.stream(comm_stream):
+        comm_stream.wait_stream(current_stream)
+        dist.all_gather(gathered, local_shard.contiguous(), group=group)
+        ready_event = torch.cuda.Event()
+        ready_event.record(comm_stream)
+    return AsyncCollectiveTensor(
+        device=local_shard.device,
+        finalize=lambda: torch.cat(gathered, dim=dim),
+        ready_event=ready_event,
+        refs=tuple(gathered),
+    )
+
+
+def _launch_reduce_scatter_group_async(
+    full_tensor: torch.Tensor,
+    dim: int,
+    group: dist.ProcessGroup | None,
+    world_size: int,
+    rank: int,
+    average: bool,
+    comm_stream: torch.cuda.Stream | None,
+) -> AsyncCollectiveTensor:
+    if world_size == 1:
+        return _completed_async_tensor(full_tensor)
+    if comm_stream is None:
+        sync_result = (
+            reduce_scatter_mean_group(full_tensor, dim=dim, group=group, world_size=world_size, rank=rank)
+            if average
+            else reduce_scatter_sum_group(full_tensor, dim=dim, group=group, world_size=world_size, rank=rank)
+        )
+        return _completed_async_tensor(sync_result)
+
+    ensure_divisible(full_tensor.shape[dim], world_size, f"full_tensor.shape[{dim}]")
+    chunks = [chunk.contiguous() for chunk in torch.chunk(full_tensor, world_size, dim=dim)]
+    output = torch.empty_like(chunks[rank])
+
+    current_stream = torch.cuda.current_stream(device=full_tensor.device)
+    with torch.cuda.stream(comm_stream):
+        comm_stream.wait_stream(current_stream)
+        dist.reduce_scatter(output, chunks, op=dist.ReduceOp.SUM, group=group)
+        if average:
+            output /= world_size
+        ready_event = torch.cuda.Event()
+        ready_event.record(comm_stream)
+    return AsyncCollectiveTensor(
+        device=full_tensor.device,
+        finalize=lambda: output,
+        ready_event=ready_event,
+        refs=tuple(chunks),
+    )
+
+
+# Async mean reduce-scatter over the FSDP axis used by optimized mixed FSDP+TP.
+def launch_reduce_scatter_mean_group_async(
+    full_tensor: torch.Tensor,
+    dim: int,
+    group: dist.ProcessGroup | None,
+    world_size: int,
+    rank: int,
+    comm_stream: torch.cuda.Stream | None,
+) -> AsyncCollectiveTensor:
+    return _launch_reduce_scatter_group_async(
+        full_tensor=full_tensor,
+        dim=dim,
+        group=group,
+        world_size=world_size,
+        rank=rank,
+        average=True,
+        comm_stream=comm_stream,
+    )
+
+
+# Async sum reduce-scatter over the TP axis used by optimized mixed FSDP+TP.
+def launch_reduce_scatter_sum_group_async(
+    full_tensor: torch.Tensor,
+    dim: int,
+    group: dist.ProcessGroup | None,
+    world_size: int,
+    rank: int,
+    comm_stream: torch.cuda.Stream | None,
+) -> AsyncCollectiveTensor:
+    return _launch_reduce_scatter_group_async(
+        full_tensor=full_tensor,
+        dim=dim,
+        group=group,
+        world_size=world_size,
+        rank=rank,
+        average=False,
+        comm_stream=comm_stream,
+    )
 
 
 # Shared per-step timing formatter used by all techniques when --log-timing is enabled.

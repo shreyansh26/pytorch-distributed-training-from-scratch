@@ -25,20 +25,20 @@ computes and updates only its local parameter shards.
 Run examples
 ------------
 Single process:
-    python tp.py
+    python -m simple_mlp.tp
 
 4-way tensor parallel training on one machine:
-    torchrun --standalone --nproc-per-node=4 tp.py
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.tp
 
 Force CPU backend:
-    torchrun --standalone --nproc-per-node=4 tp.py --device cpu --backend gloo
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.tp --device cpu --backend gloo
 
 Use GPUs if available:
-    torchrun --standalone --nproc-per-node=4 tp.py --device cuda
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.tp --device cuda
 
 Match the effective global batch size of `dp.py --batch-size 128` or
 `fsdp.py --batch-size 128` on 4 ranks:
-    torchrun --standalone --nproc-per-node=4 tp.py --device cuda --batch-size 512
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.tp --device cuda --batch-size 512
 
 Notes
 -----
@@ -57,7 +57,7 @@ from dataclasses import dataclass
 
 import torch
 
-from utils import (
+from simple_mlp.utils import (
     DistributedConfig,
     all_gather_concat,
     all_reduce_mean,

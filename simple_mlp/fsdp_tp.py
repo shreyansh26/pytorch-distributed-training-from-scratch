@@ -21,20 +21,20 @@ same TP group processes the same sample indices, but a different feature shard.
 Run examples
 ------------
 Single process:
-    python fsdp_tp.py
+    python -m simple_mlp.fsdp_tp
 
 4-way mixed FSDP + TP on one machine with a 2x2 mesh:
-    torchrun --standalone --nproc-per-node=4 fsdp_tp.py --fsdp-size 2 --tp-size 2
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp_tp --fsdp-size 2 --tp-size 2
 
 Force CPU backend:
-    torchrun --standalone --nproc-per-node=4 fsdp_tp.py --device cpu --backend gloo --fsdp-size 2 --tp-size 2
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp_tp --device cpu --backend gloo --fsdp-size 2 --tp-size 2
 
 Use GPUs if available:
-    torchrun --standalone --nproc-per-node=4 fsdp_tp.py --device cuda --fsdp-size 2 --tp-size 2
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp_tp --device cuda --fsdp-size 2 --tp-size 2
 
 Match the effective global batch size of `dp.py --batch-size 128`,
 `fsdp.py --batch-size 128`, or `tp.py --batch-size 512` on 4 ranks with a 2x2 mesh:
-    torchrun --standalone --nproc-per-node=4 fsdp_tp.py --device cuda --fsdp-size 2 --tp-size 2 --batch-size 256
+    torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp_tp --device cuda --fsdp-size 2 --tp-size 2 --batch-size 256
 
 Notes
 -----
@@ -56,7 +56,7 @@ from dataclasses import dataclass
 
 import torch
 
-from utils import (
+from simple_mlp.utils import (
     MixedDistributedConfig,
     all_gather_concat_group,
     all_reduce_mean,

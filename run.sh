@@ -1,9 +1,13 @@
 #!/bin/bash
+set -euo pipefail
 set -x
 
-mkdir -p /tmp/dist_training_eq
+gpu_list="${CUDA_VISIBLE_DEVICES:-2,3,4,5}"
+log_dir="/tmp/dist_training_eq"
 
-CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 dp.py \
+mkdir -p "$log_dir"
+
+CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --module simple_mlp.dp \
   --device cuda --backend nccl \
   --seed 0 \
   --num-samples 16384 \
@@ -16,9 +20,9 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 dp.py \
   --noise-std 0.01 \
   --log-timing \
   --log-every 1 \
-  > /tmp/dist_training_eq/dp.log 2>&1
+  > "$log_dir/dp.log" 2>&1
 
-CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 fsdp.py \
+CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp \
   --device cuda --backend nccl \
   --seed 0 \
   --num-samples 16384 \
@@ -31,9 +35,9 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 fsdp.py \
   --noise-std 0.01 \
   --log-timing \
   --log-every 1 \
-  > /tmp/dist_training_eq/fsdp.log 2>&1
+  > "$log_dir/fsdp.log" 2>&1
 
-CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 tp.py \
+CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --module simple_mlp.tp \
   --device cuda --backend nccl \
   --seed 0 \
   --num-samples 16384 \
@@ -46,9 +50,9 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 tp.py \
   --noise-std 0.01 \
   --log-timing \
   --log-every 1 \
-  > /tmp/dist_training_eq/tp.log 2>&1
+  > "$log_dir/tp.log" 2>&1
 
-CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 fsdp_tp.py \
+CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --module simple_mlp.fsdp_tp \
   --device cuda --backend nccl \
   --seed 0 \
   --num-samples 16384 \
@@ -63,6 +67,6 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 fsdp_tp.py
   --log-every 1 \
   --fsdp-size 2 \
   --tp-size 2 \
-  > /tmp/dist_training_eq/fsdp_tp.log 2>&1
+  > "$log_dir/fsdp_tp.log" 2>&1
 
-python3 compare_runs.py
+python3 compare.py --dir "$log_dir"
