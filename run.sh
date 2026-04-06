@@ -14,6 +14,7 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 dp.py \
   --epochs 5 \
   --lr 5e-2 \
   --noise-std 0.01 \
+  --log-timing \
   --log-every 1 \
   > /tmp/dist_training_eq/dp.log 2>&1
 
@@ -28,6 +29,7 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 fsdp.py \
   --epochs 5 \
   --lr 5e-2 \
   --noise-std 0.01 \
+  --log-timing \
   --log-every 1 \
   > /tmp/dist_training_eq/fsdp.log 2>&1
 
@@ -42,6 +44,7 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 tp.py \
   --epochs 5 \
   --lr 5e-2 \
   --noise-std 0.01 \
+  --log-timing \
   --log-every 1 \
   > /tmp/dist_training_eq/tp.log 2>&1
 
@@ -56,6 +59,7 @@ CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --standalone --nproc-per-node=4 fsdp_tp.py
   --epochs 5 \
   --lr 5e-2 \
   --noise-std 0.01 \
+  --log-timing \
   --log-every 1 \
   --fsdp-size 2 \
   --tp-size 2 \

@@ -51,6 +51,7 @@ Notes
 
 import argparse
 import math
+import time
 from argparse import Namespace
 from dataclasses import dataclass
 
@@ -64,6 +65,8 @@ from utils import (
     build_synthetic_dataset,
     cleanup_distributed,
     ensure_divisible,
+    format_step_timing,
+    format_training_timing,
     rank0_print,
     reduce_scatter_sum,
     seed_everything,
@@ -107,6 +110,7 @@ def parse_args() -> Namespace:
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--backend", choices=("auto", "gloo", "nccl"), default="auto")
     parser.add_argument("--log-every", type=int, default=20)
+    parser.add_argument("--log-timing", action="store_true", help="Log per-step and total training time.")
     return parser.parse_args()
 
 
@@ -196,6 +200,8 @@ def main() -> None:
         )
 
         global_step = 0
+        step_times_ms: list[float] = []
+        training_start_time = time.perf_counter()
         for epoch in range(args.epochs):
             if sampler is not None:
                 sampler.set_epoch(epoch)
@@ -204,6 +210,7 @@ def main() -> None:
             num_batches = 0
 
             for batch_x, batch_y in loader:
+                step_start_time = time.perf_counter()
                 batch_x = batch_x.to(cfg.device, non_blocking=True)
                 batch_y = batch_y.to(cfg.device, non_blocking=True)
 
@@ -216,6 +223,9 @@ def main() -> None:
                 )
 
                 mean_loss = all_reduce_mean(local_loss, cfg).item()
+                step_time_ms = (time.perf_counter() - step_start_time) * 1e3
+                if args.log_timing:
+                    step_times_ms.append(step_time_ms)
                 epoch_loss += mean_loss
                 num_batches += 1
 
@@ -228,6 +238,7 @@ def main() -> None:
                             f"epoch={epoch:02d} step={global_step:04d} "
                             f"loss={mean_loss:.6f} grad_w_in_shard_norm={grad_norm:.6f} "
                             f"d_in_norm={d_in_norm:.6f}"
+                            f"{format_step_timing(step_time_ms if args.log_timing else None)}"
                         ),
                     )
                 global_step += 1
@@ -236,6 +247,8 @@ def main() -> None:
                 cfg,
                 f"epoch={epoch:02d} mean_loss={epoch_loss / max(num_batches, 1):.6f}",
             )
+        if args.log_timing:
+            rank0_print(cfg, format_training_timing(time.perf_counter() - training_start_time, step_times_ms))
     finally:
         cleanup_distributed(cfg)
 

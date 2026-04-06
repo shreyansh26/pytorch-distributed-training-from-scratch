@@ -2,6 +2,7 @@ import math
 import os
 import random
 from argparse import Namespace
+from statistics import median
 from typing import Iterator
 from dataclasses import dataclass
 
@@ -467,3 +468,26 @@ def build_batch_and_feature_sharded_dataloader(
         pin_memory=cfg.device.type == "cuda",
     )
     return loader, sampler
+
+
+# Shared per-step timing formatter used by all techniques when --log-timing is enabled.
+def format_step_timing(step_time_ms: float | None) -> str:
+    if step_time_ms is None:
+        return ""
+    return f" step_time_ms={step_time_ms:.3f}"
+
+
+# Shared end-of-training timing summary used by all techniques when --log-timing is enabled.
+def format_training_timing(training_time_s: float, step_times_ms: list[float]) -> str:
+    if not step_times_ms:
+        return f"training_time_s={training_time_s:.6f} num_steps=0"
+
+    avg_step_time_ms = sum(step_times_ms) / len(step_times_ms)
+    return (
+        f"training_time_s={training_time_s:.6f} "
+        f"avg_step_time_ms={avg_step_time_ms:.3f} "
+        f"median_step_time_ms={median(step_times_ms):.3f} "
+        f"min_step_time_ms={min(step_times_ms):.3f} "
+        f"max_step_time_ms={max(step_times_ms):.3f} "
+        f"num_steps={len(step_times_ms)}"
+    )
