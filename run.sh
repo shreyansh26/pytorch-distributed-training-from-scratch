@@ -2,7 +2,7 @@
 set -euo pipefail
 set -x
 
-gpu_list="${CUDA_VISIBLE_DEVICES:-2,3,4,5}"
+gpu_list="${CUDA_VISIBLE_DEVICES:-1,2,3,4}"
 log_dir="/tmp/dist_training_eq"
 
 mkdir -p "$log_dir"
