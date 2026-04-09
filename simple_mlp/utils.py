@@ -292,6 +292,41 @@ def build_feature_sharded_dataloader(
     return loader, sampler
 
 
+# Replicated dataloader used by pipeline parallelism.
+def build_replicated_dataloader(
+    dataset: TensorDataset,
+    args: Namespace,
+    cfg: DistributedConfig,
+) -> tuple[DataLoader, TensorParallelSampler]:
+    sampler = TensorParallelSampler(
+        dataset_size=len(dataset),
+        seed=0,
+        shuffle=True,
+    )
+    loader = DataLoader(
+        dataset,
+        batch_size=args.batch_size,
+        shuffle=False,
+        sampler=sampler,
+        drop_last=True,
+        num_workers=0,
+        pin_memory=cfg.device.type == "cuda",
+    )
+    return loader, sampler
+
+
+# Contiguous stage partitioning used by pipeline parallelism.
+def get_pipeline_stage_range(num_stages: int, world_size: int, rank: int) -> tuple[int, int]:
+    if num_stages < world_size:
+        raise ValueError(f"num_stages={num_stages} must be >= world_size={world_size} for pipeline parallelism.")
+
+    stages_per_rank = num_stages // world_size
+    remainder = num_stages % world_size
+    start = rank * stages_per_rank + min(rank, remainder)
+    end = start + stages_per_rank + (1 if rank < remainder else 0)
+    return start, end
+
+
 # 2D mesh shape helper used by mixed FSDP+TP.
 def resolve_mesh_shape(args: Namespace, world_size: int) -> tuple[int, int]:
     if world_size == 1:

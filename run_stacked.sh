@@ -96,6 +96,22 @@ CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --modu
   "${extra_args[@]}" \
   > "$log_dir/fsdp_tp.log" 2>&1
 
+CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --module stacked_optimized_mlp.pipeline_stacked \
+  --device cuda --backend nccl \
+  --seed 0 \
+  --num-samples 16384 \
+  --model-dim 1024 \
+  --hidden-dim 4096 \
+  --num-layers 8 \
+  --batch-size 512 \
+  --epochs 5 \
+  --lr 5e-3 \
+  --noise-std 0.01 \
+  --log-timing \
+  --log-every 1 \
+  "${extra_args[@]}" \
+  > "$log_dir/pipeline.log" 2>&1
+
 if [[ -f "$naive_log_dir/dp.log" && -f "$optimized_log_dir/dp.log" ]]; then
   python3 compare.py --baseline-dir "$naive_log_dir" --candidate-dir "$optimized_log_dir"
 else
