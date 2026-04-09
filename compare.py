@@ -4,7 +4,7 @@ import re
 from itertools import combinations
 
 
-RUN_NAMES = ("dp", "fsdp", "tp", "fsdp_tp", "pipeline")
+RUN_NAMES = ("dp", "fsdp", "tp", "fsdp_tp", "pp")
 DEFAULT_SINGLE_DIR = pathlib.Path("/tmp/dist_training_eq")
 DEFAULT_BASELINE_DIR = pathlib.Path("/tmp/dist_training_eq_naive")
 DEFAULT_CANDIDATE_DIR = pathlib.Path("/tmp/dist_training_eq_optimized")

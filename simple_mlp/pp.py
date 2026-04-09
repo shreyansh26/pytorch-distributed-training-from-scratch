@@ -1,19 +1,18 @@
 """
-Stacked pipeline-parallel training for multiple 2-matmul MLP blocks.
+Minimal pipeline-parallel training for the 2-matmul MLP block from `training.md`.
 
-This extends the simple pipeline idea to a stack of MLP blocks by treating each
-individual weight matrix as one pipeline stage. With `num_layers = L`, the model has
-`2L` pipeline stages:
+This script mirrors the blog's simple pipeline algorithm:
 
-    Stage 0: X_0[B, D] @ W_in_0[D, F]
-    Stage 1: T_0[B, F] @ W_out_0[F, D]
-    Stage 2: X_1[B, D] @ W_in_1[D, F]
-    Stage 3: T_1[B, F] @ W_out_1[F, D]
-    ...
+    Rank 0: Tmp[B, F] = In[B, D] @ W_in[D, F]
+    Rank 1: Out[B, D_out] = Tmp[B, F] @ W_out[F, D_out]
 
-Activations are copied forward between ranks, and the input-gradient of each stage is
-copied backward to the previous rank, matching the pipelining algorithm in
-`training.md`.
+The resulting activations are sent forward between stages during the forward pass,
+and the gradient with respect to the stage input is sent backward during the backward
+pass. Since the toy MLP has only two weights, pipeline parallelism can use at most
+two ranks here.
+
+Unlike DP/FSDP, the batch is not sharded. Every pipeline stage works on the full
+global batch for that step.
 """
 
 import argparse
@@ -22,11 +21,11 @@ import time
 from dataclasses import dataclass
 
 import torch
-from torch.utils.data import TensorDataset
 
 from simple_mlp.utils import (
     DistributedConfig,
     build_replicated_dataloader,
+    build_synthetic_dataset,
     cleanup_distributed,
     format_step_timing,
     format_training_timing,
@@ -38,7 +37,7 @@ from simple_mlp.utils import (
 
 
 @dataclass
-class PipelineStackedMLP:
+class PipelineTwoLayerMLP:
     stage_indices: list[int]
     weights: list[torch.Tensor]
 
@@ -49,14 +48,14 @@ class PipelineStackedMLP:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Stacked pipeline-parallel training for multiple 2-layer MLP blocks.")
+    parser = argparse.ArgumentParser(description="Pipeline-parallel training for a 2-layer MLP block.")
     parser.add_argument("--num-samples", type=int, default=16384)
-    parser.add_argument("--model-dim", type=int, default=1024)
-    parser.add_argument("--hidden-dim", type=int, default=4096)
-    parser.add_argument("--num-layers", type=int, default=8)
+    parser.add_argument("--input-dim", type=int, default=64)
+    parser.add_argument("--hidden-dim", type=int, default=256)
+    parser.add_argument("--output-dim", type=int, default=32)
     parser.add_argument("--batch-size", type=int, default=512, help="Global batch size shared across the pipeline.")
-    parser.add_argument("--epochs", type=int, default=5)
-    parser.add_argument("--lr", type=float, default=5e-3)
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--lr", type=float, default=5e-2)
     parser.add_argument("--noise-std", type=float, default=0.01)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
@@ -67,74 +66,47 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def build_stacked_synthetic_dataset(args: argparse.Namespace) -> TensorDataset:
-    generator = torch.Generator().manual_seed(args.seed)
-
-    x = torch.randn(args.num_samples, args.model_dim, generator=generator)
-
-    teacher_weights: list[torch.Tensor] = []
-    for stage_idx in range(2 * args.num_layers):
-        in_dim, out_dim = stage_shape(args, stage_idx)
-        weight = torch.randn(in_dim, out_dim, generator=generator)
-        weight /= math.sqrt(in_dim)
-        teacher_weights.append(weight)
-
-    y = x
-    for weight in teacher_weights:
-        y = y @ weight
-
-    if args.noise_std > 0.0:
-        y = y + args.noise_std * torch.randn(y.shape, generator=generator)
-    return TensorDataset(x, y)
-
-
-def stage_shape(args: argparse.Namespace, stage_idx: int) -> tuple[int, int]:
-    if stage_idx % 2 == 0:
-        return args.model_dim, args.hidden_dim
-    return args.hidden_dim, args.model_dim
+def stage_shapes(args: argparse.Namespace) -> list[tuple[int, int]]:
+    return [
+        (args.input_dim, args.hidden_dim),
+        (args.hidden_dim, args.output_dim),
+    ]
 
 
 def validate_args(args: argparse.Namespace, cfg: DistributedConfig) -> None:
-    num_stages = 2 * args.num_layers
-    if cfg.world_size > num_stages:
-        raise ValueError(f"Pipeline parallelism requires world_size <= num_stages, got {cfg.world_size} > {num_stages}.")
+    if cfg.world_size > 2:
+        raise ValueError(f"Pipeline parallelism for the simple MLP supports at most 2 ranks, got world_size={cfg.world_size}.")
 
 
-def initialize_model(args: argparse.Namespace, cfg: DistributedConfig) -> PipelineStackedMLP:
+def initialize_model(args: argparse.Namespace, cfg: DistributedConfig) -> PipelineTwoLayerMLP:
     generator = torch.Generator().manual_seed(args.seed + 1)
-    full_weights: list[torch.Tensor] = []
-    for stage_idx in range(2 * args.num_layers):
-        in_dim, out_dim = stage_shape(args, stage_idx)
-        weight = torch.randn(in_dim, out_dim, generator=generator)
-        weight /= math.sqrt(in_dim)
-        full_weights.append(weight)
+    full_weights = [
+        torch.randn(args.input_dim, args.hidden_dim, generator=generator) / math.sqrt(args.input_dim),
+        torch.randn(args.hidden_dim, args.output_dim, generator=generator) / math.sqrt(args.hidden_dim),
+    ]
 
-    start_stage, end_stage = get_pipeline_stage_range(
-        num_stages=2 * args.num_layers,
-        world_size=cfg.world_size,
-        rank=cfg.rank,
-    )
+    start_stage, end_stage = get_pipeline_stage_range(num_stages=2, world_size=cfg.world_size, rank=cfg.rank)
     local_stage_indices = list(range(start_stage, end_stage))
     local_weights = [full_weights[stage_idx].to(cfg.device) for stage_idx in local_stage_indices]
-    return PipelineStackedMLP(stage_indices=local_stage_indices, weights=local_weights)
+    return PipelineTwoLayerMLP(stage_indices=local_stage_indices, weights=local_weights)
 
 
-def pipeline_stacked_train_step(
-    model: PipelineStackedMLP,
+def pp_train_step(
+    model: PipelineTwoLayerMLP,
     x: torch.Tensor,
     y: torch.Tensor,
     lr: float,
     cfg: DistributedConfig,
     args: argparse.Namespace,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    shapes = stage_shapes(args)
     batch_size = x.shape[0]
-    first_stage = model.stage_indices[0]
-    last_stage = model.stage_indices[-1]
+    start_stage = model.stage_indices[0]
 
     if cfg.rank == 0:
         current = x
     else:
-        current = torch.empty((batch_size, stage_shape(args, first_stage)[0]), device=cfg.device)
+        current = torch.empty((batch_size, shapes[start_stage][0]), device=cfg.device)
         torch.distributed.recv(current, src=cfg.rank - 1, tag=0)
 
     local_inputs: list[torch.Tensor] = []
@@ -144,7 +116,7 @@ def pipeline_stacked_train_step(
 
     if cfg.rank != cfg.world_size - 1:
         torch.distributed.send(current.contiguous(), dst=cfg.rank + 1, tag=0)
-        d_current = torch.empty((batch_size, stage_shape(args, last_stage)[1]), device=cfg.device)
+        d_current = torch.empty((batch_size, shapes[start_stage][0] if start_stage == 1 else shapes[1][0]), device=cfg.device)
         torch.distributed.recv(d_current, src=cfg.rank + 1, tag=1)
         loss = torch.zeros((), device=cfg.device)
     else:
@@ -178,18 +150,17 @@ def main() -> None:
     try:
         validate_args(args, cfg)
         if args.optimized:
-            rank0_print(cfg, "The stacked pipeline implementation currently has no separate optimized path; using the naive schedule.")
+            rank0_print(cfg, "The pipeline implementation currently has no separate optimized path; using the naive schedule.")
 
-        dataset = build_stacked_synthetic_dataset(args)
+        dataset = build_synthetic_dataset(args)
         loader, sampler = build_replicated_dataloader(dataset, args, cfg)
         model = initialize_model(args, cfg)
 
         rank0_print(
             cfg,
             (
-                f"Starting stacked pipeline training with world_size={cfg.world_size}, device={cfg.device}, "
-                f"global_batch={args.batch_size}, num_layers={args.num_layers}, "
-                f"model_dim={args.model_dim}, hidden_dim={args.hidden_dim}, optimized=False"
+                f"Starting pipeline training with world_size={cfg.world_size}, device={cfg.device}, "
+                f"global_batch={args.batch_size}, optimized=False"
             ),
         )
 
@@ -207,7 +178,7 @@ def main() -> None:
                 batch_x = batch_x.to(cfg.device, non_blocking=True)
                 batch_y = batch_y.to(cfg.device, non_blocking=True)
 
-                local_loss, grad_w_first, d_in = pipeline_stacked_train_step(
+                local_loss, grad_w_first, d_in = pp_train_step(
                     model=model,
                     x=batch_x,
                     y=batch_y,

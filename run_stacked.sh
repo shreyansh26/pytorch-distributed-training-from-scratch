@@ -96,7 +96,7 @@ CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --modu
   "${extra_args[@]}" \
   > "$log_dir/fsdp_tp.log" 2>&1
 
-CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --module stacked_optimized_mlp.pipeline_stacked \
+CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --module stacked_optimized_mlp.pp_stacked \
   --device cuda --backend nccl \
   --seed 0 \
   --num-samples 16384 \
@@ -110,9 +110,9 @@ CUDA_VISIBLE_DEVICES="$gpu_list" torchrun --standalone --nproc-per-node=4 --modu
   --log-timing \
   --log-every 1 \
   "${extra_args[@]}" \
-  > "$log_dir/pipeline.log" 2>&1
+  > "$log_dir/pp.log" 2>&1
 
-if [[ -f "$naive_log_dir/dp.log" && -f "$optimized_log_dir/dp.log" ]]; then
+if [[ -f "$naive_log_dir/dp.log" && -f "$naive_log_dir/fsdp.log" && -f "$naive_log_dir/tp.log" && -f "$naive_log_dir/fsdp_tp.log" && -f "$naive_log_dir/pp.log" && -f "$optimized_log_dir/dp.log" && -f "$optimized_log_dir/fsdp.log" && -f "$optimized_log_dir/tp.log" && -f "$optimized_log_dir/fsdp_tp.log" && -f "$optimized_log_dir/pp.log" ]]; then
   python3 compare.py --baseline-dir "$naive_log_dir" --candidate-dir "$optimized_log_dir"
 else
   python3 compare.py --dir "$log_dir"
